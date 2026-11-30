@@ -1,0 +1,10 @@
+# Nextflow
+work/
+.nextflow/
+.nextflow.log*
+results/
+results_test/
+pipeline_info/
+
+# container images
+*.sif

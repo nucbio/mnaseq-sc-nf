@@ -1,0 +1,127 @@
+Bootstrap: docker
+From: ubuntu:24.04
+
+# One image with every tool of the mnaseq-sc-nf pipeline.
+# Versions and download URLs follow the Lmod modules in /mnt/data1/tools/26.11
+# (hpc-setup-main/pkgs.json). Python packages: requirements.txt.
+# bin/alignment_stats.py is not copied in: Nextflow puts bin/ on PATH in tasks.
+#
+# Build:  containers/build.sh            (apptainer build --fakeroot ...)
+
+%labels
+    org.opencontainers.image.title mnaseq-sc-nf
+    java.version      25.0.5
+    picard.version    3.5.0
+    fastqc.version    0.13.0
+    cutadapt.version  5.2
+    pysam.version     0.24.1
+    bowtie2.version   2.5.5
+    samtools.version  1.25
+    htslib.version    1.25
+    python.version    3.14.10
+
+%files
+    requirements.txt /opt/requirements.txt
+
+%environment
+    export LC_ALL=C.UTF-8
+    export JAVA_HOME=/opt/java
+    export PICARD=/opt/picard/picard.jar
+    export PATH=/opt/python/bin:/opt/java/bin:/opt/fastqc:/opt/bowtie2:/usr/local/bin:$PATH
+    export PYTHONNOUSERSITE=1
+
+%post
+    set -eu
+    export DEBIAN_FRONTEND=noninteractive
+    # fakeroot builds cannot restore foreign uids/gids from tarballs
+    export TAR_OPTIONS=--no-same-owner
+    NPROC=$(nproc)
+
+    JAVA_VERSION=25.0.5
+    PICARD_VERSION=3.5.0
+    FASTQC_VERSION=0.13.0
+    BOWTIE2_VERSION=2.5.5
+    HTSLIB_VERSION=1.25
+    SAMTOOLS_VERSION=1.25
+    PYTHON_VERSION=3.14.10
+
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        ca-certificates wget bzip2 xz-utils unzip procps pigz perl \
+        fontconfig fonts-dejavu-core \
+        build-essential pkg-config \
+        zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libcurl4-openssl-dev libssl-dev \
+        libncurses-dev libffi-dev libsqlite3-dev libreadline-dev uuid-dev
+
+    BUILD=/tmp/build
+    mkdir -p "$BUILD"
+    cd "$BUILD"
+
+    ### Java (Oracle JDK, as the module) ###
+    wget -nv -O jdk.tar.gz "https://download.oracle.com/java/25/archive/jdk-${JAVA_VERSION}_linux-x64_bin.tar.gz"
+    mkdir -p /opt/java
+    tar -xzf jdk.tar.gz -C /opt/java --strip-components=1
+
+    ### Picard: jar + wrapper (same as the module's bin/picard) ###
+    mkdir -p /opt/picard
+    wget -nv -O /opt/picard/picard.jar \
+        "https://github.com/broadinstitute/picard/releases/download/${PICARD_VERSION}/picard.jar"
+    cat > /usr/local/bin/picard <<'WRAP'
+#!/bin/bash
+exec java ${PICARD_JAVA_OPTS:--Xmx4g} -jar /opt/picard/picard.jar "$@"
+WRAP
+    chmod 755 /usr/local/bin/picard
+
+    ### FastQC ###
+    wget -nv -O fastqc.zip \
+        "https://github.com/s-andrews/FastQC/releases/download/v${FASTQC_VERSION}/fastqc_v${FASTQC_VERSION}.zip"
+    unzip -q fastqc.zip
+    mv FastQC /opt/fastqc
+    chmod 755 /opt/fastqc/fastqc
+
+    ### bowtie2 (precompiled) ###
+    wget -nv -O bowtie2.zip \
+        "https://github.com/BenLangmead/bowtie2/releases/download/v${BOWTIE2_VERSION}/bowtie2-${BOWTIE2_VERSION}-linux-x86_64.zip"
+    unzip -q bowtie2.zip
+    mv "bowtie2-${BOWTIE2_VERSION}-linux-x86_64" /opt/bowtie2
+
+    ### htslib + samtools ###
+    wget -nv "https://github.com/samtools/htslib/releases/download/${HTSLIB_VERSION}/htslib-${HTSLIB_VERSION}.tar.bz2"
+    tar -xjf "htslib-${HTSLIB_VERSION}.tar.bz2"
+    (cd "htslib-${HTSLIB_VERSION}" && ./configure --prefix=/usr/local --enable-libcurl \
+        && make -j "$NPROC" && make install)
+    wget -nv "https://github.com/samtools/samtools/releases/download/${SAMTOOLS_VERSION}/samtools-${SAMTOOLS_VERSION}.tar.bz2"
+    tar -xjf "samtools-${SAMTOOLS_VERSION}.tar.bz2"
+    (cd "samtools-${SAMTOOLS_VERSION}" && ./configure --prefix=/usr/local --with-htslib=/usr/local \
+        && make -j "$NPROC" && make install)
+    ldconfig
+
+    ### Python 3.14 + cutadapt, pysam ###
+    wget -nv "https://www.python.org/ftp/python/${PYTHON_VERSION}/Python-${PYTHON_VERSION}.tar.xz"
+    tar -xJf "Python-${PYTHON_VERSION}.tar.xz"
+    (cd "Python-${PYTHON_VERSION}" && ./configure --prefix=/opt/python --with-ensurepip=install \
+        && make -j "$NPROC" && make install)
+    ln -sf python3 /opt/python/bin/python
+    /opt/python/bin/python3 -m pip install --no-cache-dir -r /opt/requirements.txt
+
+    chmod -R a+rX /opt
+
+    ### clean up ###
+    cd /
+    rm -rf "$BUILD"
+    apt-get clean
+    rm -rf /var/lib/apt/lists/*
+
+%test
+    set -e
+    export JAVA_HOME=/opt/java
+    export PATH=/opt/python/bin:/opt/java/bin:/opt/fastqc:/opt/bowtie2:/usr/local/bin:$PATH
+    java -version 2>&1 | head -1
+    picard MarkDuplicates --version 2>&1 | grep -q '3.5.0' || { echo "wrong picard version"; exit 1; }
+    fastqc --version
+    test "$(cutadapt --version)" = "5.2" || { echo "wrong cutadapt: $(cutadapt --version)"; exit 1; }
+    bowtie2 --version | head -1
+    bowtie2-build --version | head -1
+    samtools --version | head -1
+    pigz --version
+    python3 -c "import pysam; print('pysam', pysam.__version__)"
