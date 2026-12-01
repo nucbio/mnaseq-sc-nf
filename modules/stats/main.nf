@@ -1,5 +1,6 @@
 // Per-sample alignment statistics (bin/alignment_stats.py): header + one row.
-// Reads per --filter_bed region name are counted in <id>_md.bam (all mapped reads).
+// Reads per --filter_bed region name are counted in <id>_md.bam first, then excluded
+// from all other md.bam counts (Mapped, After_rm_duplicates, spike-in, NRF/PBC).
 process STATS {
     tag "${id}"
 

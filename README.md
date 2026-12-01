@@ -27,7 +27,7 @@ containers/build.sh                                 # once: builds containers/mn
 
 nextflow run main.nf -profile local,apptainer \
     --fastq_dir /path/to/fastq \
-    -output-dir results
+    --outdir results
 
 # remove duplicates in the final BAM
 nextflow run main.nf -profile local,apptainer --fastq_dir /path/to/fastq --rm_dups
@@ -58,7 +58,7 @@ Without a container, the `nocontainer` profile uses tools from `PATH`. Load the 
 | `--spikein_ref_seq` | none | spike-in contig, counted separately in the statistics |
 | `--container`, `--bind` | `containers/mnaseq-sc-nf.sif`, none | image; extra bind paths (e.g. `/mnt/data1`) |
 | `--slurm_queue` | none | Slurm partition |
-| `-output-dir` | `results` | output directory (Nextflow option, one dash) |
+| `--outdir` | `results` | output directory; also holds `work/` and `pipeline_info/`. It is created (and checked for write access) at start. `.nextflow/` (resume cache) and `.nextflow.log` stay in the launch directory, so start `-resume` runs from the same place |
 
 Resources per process are in `conf/base.config`. To override them, pass your own config with `-c my.config`.
 
@@ -115,16 +115,18 @@ pipeline_info/                  timeline, report, trace (in the launch directory
 
 `alignment_statistics.tsv` has one row per sample. The columns are those of the old script, without the contig-based `Mitoch_*` columns, plus one `<name>_reads` / `Ratio_<name>` pair per `--filter_bed` region name, placed after `Ratio_processed`. Counts are reads (R1 and R2 counted separately). Ratios have 4 decimals, or `NA` when the denominator is 0. `bin/alignment_stats.py --help` describes each column.
 
+Reads in `<id>_md.bam` that overlap a `--filter_bed` region are counted first (`<name>_reads`, a control statistic) and then excluded: every other count from `<id>_md.bam` (Mapped, After_rm_duplicates, spike-in `_rd`, NRF/PBC) is computed without them.
+
 | column | definition |
 |---|---|
 | Total_reads | reads entering cutadapt |
 | Trimmed_reads, Ratio_trimmed | reads kept by cutadapt; kept / total |
 | R1/R2_affected_ratio | fraction of reads in which the adapter was found and trimmed |
 | R1/R2_affected_length | mean adapter bases removed per affected read |
-| Mapped, Ratio_mapped | mapped primary alignments in `<id>_md.bam`; / Trimmed_reads |
+| Mapped, Ratio_mapped | mapped primary alignments in `<id>_md.bam` **outside** the `--filter_bed` regions (duplicates included); / Trimmed_reads |
 | After_rm_duplicates, Ratio_duplicates | the same without duplicates; / Mapped |
 | Filtered, Ratio_filtered, Ratio_processed | alignments in `<id>.bam`; / After_rm_duplicates; / Mapped |
-| `<name>_reads`, `Ratio_<name>` | per `--filter_bed` region name (default `mtDNA`, `rDNA`): mapped primary reads in `<id>_md.bam` (duplicates included) that overlap a region of that name, same overlap rule as `samtools view -L`; ratio = count / Mapped. These are the reads the filtering step removes on the region step |
+| `<name>_reads`, `Ratio_<name>` | per `--filter_bed` region name (default `mtDNA`, `rDNA`): mapped primary reads in `<id>_md.bam` (duplicates included) that overlap a region of that name, same overlap rule as `samtools view -L`; ratio = count / Mapped (Mapped excludes all regions). These are the reads the filtering step removes on the region step |
 | Spikein/Genomic_rd (+ ratio) | After_rm_duplicates: spike-in contig, rest; ratio = spike-in / genomic |
 | Spikein/Genomic_ft (+ ratio) | Filtered: the same split |
 | NRF, PBC1, PBC2 | ENCODE library complexity on fragments (read 1 of proper pairs, MAPQ ≥ `--min_mapq`, not overlapping a `--filter_bed` region, not on the spike-in contig, duplicates included), keyed by contig, start, mate start, strand |

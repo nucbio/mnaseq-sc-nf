@@ -62,6 +62,20 @@ def checkBed(bed, fasta) {
     }
 }
 
+// Create the output directory up front and fail fast if it is unusable,
+// instead of failing at publish time after all processes have run.
+def checkOutDir(outDir) {
+    if (outDir.exists() && !outDir.isDirectory()) {
+        error "Output directory ${outDir} exists and is not a directory (--outdir)"
+    }
+    if (!outDir.exists() && !outDir.mkdirs()) {
+        error "Cannot create output directory ${outDir} (--outdir)"
+    }
+    if (!java.nio.file.Files.isWritable(outDir)) {
+        error "Output directory ${outDir} is not writable (--outdir)"
+    }
+}
+
 // "wt_" / "wt_R" / "wt." -> "wt" (fromFilePairs keeps the text before the 1/2)
 def sampleId(String prefix) {
     def id = prefix.replaceAll(/([_.-]R?)$/, '')
@@ -76,6 +90,7 @@ workflow {
     def fasta = file(params.reference_genome, checkIfExists: true)
     def bed   = file(params.filter_bed, checkIfExists: true)
     checkBed(bed, fasta)
+    checkOutDir(workflow.outputDir)
 
     log.info """\
         mnaseq-sc-nf ${workflow.manifest.version}
@@ -84,6 +99,7 @@ workflow {
           filter_bed       : ${params.filter_bed} (excluded from <id>.bam, counted in statistics)
           duplicates       : ${params.rm_dups ? "removed (-F ${params.flags_rm_dups})" : "kept, flagged (-F ${params.flags_keep_dups})"}
           output dir       : ${workflow.outputDir}
+          work dir         : ${workflow.workDir}
         """.stripIndent()
 
     def reads = channel.fromFilePairs("${params.fastq_dir}/${params.fastq_pattern}", checkIfExists: true)

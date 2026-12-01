@@ -7,20 +7,23 @@ Reads the outputs of the pipeline steps instead of re-reading FASTQ files:
   --bam       <id>.bam, the final filtered BAM (indexed)
   --metrics   Picard MarkDuplicates metrics  (only used for a consistency check on stderr)
   --regions   BED "chr start end name" (the pipeline's --filter_bed): reads in md.bam that
-              overlap the regions are counted per name; the same regions are excluded
+              overlap the regions are first counted per name (control statistics), then
+              excluded from every other md.bam statistic; the same regions are excluded
               from the final BAM
 
 Columns (same names and order as the former bash pipeline). Read counts count
-reads (R1 and R2 separately), not pairs.
+reads (R1 and R2 separately), not pairs. All md.bam counts except <name>_reads
+exclude reads overlapping a BED region.
   Name                 sample id
   Total_reads          reads entering cutadapt (R1 + R2)
   Trimmed_reads        reads kept by cutadapt (R1 + R2)
   Ratio_trimmed        Trimmed_reads / Total_reads
   R1/R2_affected_ratio fraction of input reads in which cutadapt found and trimmed the adapter
   R1/R2_affected_length mean number of adapter bases removed per affected read
-  Mapped               mapped primary alignments in md.bam
+  Mapped               mapped primary alignments in md.bam outside the BED regions
+                       (duplicates included)
   Ratio_mapped         Mapped / Trimmed_reads
-  After_rm_duplicates  mapped primary alignments not flagged as duplicate
+  After_rm_duplicates  Mapped reads not flagged as duplicate
   Ratio_duplicates     After_rm_duplicates / Mapped (fraction left after removing duplicates)
   Filtered             alignments in the final <id>.bam
   Ratio_filtered       Filtered / After_rm_duplicates
@@ -28,12 +31,12 @@ reads (R1 and R2 separately), not pairs.
   <name>_reads         per BED region name (e.g. mtDNA, rDNA): mapped primary reads in md.bam,
                        duplicates included, overlapping a region of that name (same overlap
                        rule as samtools view -L); a read counts once per name
-  Ratio_<name>         <name>_reads / Mapped
+  Ratio_<name>         <name>_reads / Mapped (Mapped excludes all BED regions)
   Spikein_rd, Genomic_rd, Ratio_spikein_rd   After_rm_duplicates: spike-in contig, rest, ratio
   Spikein_ft, Genomic_ft, Ratio_spikein_ft   Filtered: spike-in contig, rest, ratio
   NRF, PBC1, PBC2      library complexity on fragments (ENCODE definitions), duplicates included:
                        one fragment per proper pair (read 1, primary, MAPQ >= --min-mapq,
-                       not overlapping a BED region, not on the spike-in contig), keyed by
+                       outside the BED regions, not on the spike-in contig), keyed by
                        (contig, read start, mate start, strand).
                        NRF = distinct fragments / fragments, PBC1 = N1 / distinct,
                        PBC2 = N1 / N2 (N1, N2: positions seen exactly once / twice)
@@ -129,24 +132,34 @@ def cutadapt_stats(path):
 
 
 def md_bam_stats(path, regions, spikein, min_mapq, threads):
+    """Count BED-region reads first, then compute every other md.bam statistic
+    on the reads outside the regions."""
     mapped = rmdup = spike_rd = 0
+    mapped_all = rmdup_all = 0               # all reads, for the Picard check only
     region_reads = Counter()
     fragments = Counter()
     with pysam.AlignmentFile(path, "rb", threads=threads) as bam:
         for r in bam.fetch(until_eof=True):
             if r.is_unmapped or r.is_secondary or r.is_supplementary:
                 continue
-            mapped += 1
+            mapped_all += 1
+            if not r.is_duplicate:
+                rmdup_all += 1
             ref = r.reference_name
+            # 1. reads overlapping a BED region: counted per name, then excluded
             hit = regions.names(ref, r.reference_start, r.reference_end)
-            for name in hit:
-                region_reads[name] += 1
+            if hit:
+                for name in hit:
+                    region_reads[name] += 1
+                continue
+            # 2. everything below is computed without the BED regions
+            mapped += 1
             if not r.is_duplicate:
                 rmdup += 1
                 if spikein and ref == spikein:
                     spike_rd += 1
             if (r.is_read1 and r.is_proper_pair and not r.mate_is_unmapped
-                    and r.mapping_quality >= min_mapq and not hit and ref != spikein):
+                    and r.mapping_quality >= min_mapq and ref != spikein):
                 fragments[(r.reference_id, r.reference_start, r.next_reference_start, r.is_reverse)] += 1
     total = sum(fragments.values())
     distinct = len(fragments)
@@ -166,7 +179,7 @@ def md_bam_stats(path, regions, spikein, min_mapq, threads):
     for name in regions.order:
         stats[f"{name}_reads"] = region_reads[name]
         stats[f"Ratio_{name}"] = ratio(region_reads[name], mapped)
-    return stats, mapped, rmdup
+    return stats, mapped, rmdup, mapped_all, rmdup_all
 
 
 def final_bam_stats(path, spikein):
@@ -217,7 +230,7 @@ def main():
     row = {"Name": a.id}
     row.update(cutadapt_stats(a.cutadapt))
     regions = Regions(a.regions)
-    md, mapped, rmdup = md_bam_stats(a.md_bam, regions, a.spikein, a.min_mapq, a.threads)
+    md, mapped, rmdup, mapped_all, rmdup_all = md_bam_stats(a.md_bam, regions, a.spikein, a.min_mapq, a.threads)
     row.update(md)
     ft, filtered = final_bam_stats(a.bam, a.spikein)
     row.update(ft)
@@ -226,7 +239,7 @@ def main():
     row["Ratio_filtered"] = ratio(filtered, rmdup)
     row["Ratio_processed"] = ratio(filtered, mapped)
     if a.metrics:
-        check_picard(a.metrics, mapped, rmdup)
+        check_picard(a.metrics, mapped_all, rmdup_all)
 
     region_cols = [c for name in regions.order for c in (f"{name}_reads", f"Ratio_{name}")]
     columns = COLUMNS_HEAD + region_cols + COLUMNS_TAIL
